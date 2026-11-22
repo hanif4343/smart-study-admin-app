@@ -92,3 +92,44 @@ export function loadRules(gasSecret, refData, force = false) {
   cache = { key, ts: Date.now(), p: ttGetRules(gasSecret).then((r) => (r && r.status === "success" ? buildRules(r.rules, topicMapFromRef(refData)) : [])).catch(() => []) };
   return cache.p;
 }
+
+/* ══════════ হাতে-শেখানো ট্যাগ (Math / GK এন্ট্রি থেকে) ══════════
+   PaperComposer-এ গণিত/GK প্রশ্নের ভিতর কোনো শব্দ/অংশ সিলেক্ট করে "ট্যাগ হিসেবে
+   যোগ করো" চাপলে সেটা এই টপিকের সাথে যুক্ত হয় — এক বা একাধিক ট্যাগ। টপিকের
+   id থাকলে সার্ভার-রুলও (tt_saveRule) বসে; টপিক এখনো নতুন (id নেই) হলে আপাতত
+   শুধু এই ফোনের localStorage-এ মনে থাকে — টপিক সেভ হওয়ার পরের প্রশ্ন থেকেই
+   কাজ করে। পরের বার সেই ট্যাগযুক্ত প্রশ্ন এন্ট্রি করলে Topic সরাসরি বসে যায়
+   (সার্ভার-রুলের আগেই এই স্মৃতি দেখা হয় — ইউজারের নিজের শেখানো ট্যাগের
+   অগ্রাধিকার বেশি)। এন্ট্রি: {topic_id, topic_name, subject_id, subject_name,
+   keyword, createdAt} — topic_id ফাঁকা হতে পারে (নতুন টপিক)। */
+export const LS_TAG_MEMORY = "ss_topic_tag_memory_v1";
+export function loadTagMemory() {
+  try { const arr = JSON.parse(localStorage.getItem(LS_TAG_MEMORY) || "[]"); return Array.isArray(arr) ? arr.filter(x => x && String(x.keyword || "").trim() && String(x.topic_name || "").trim()) : []; } catch { return []; }
+}
+export function saveTagMemory(list) {
+  try { localStorage.setItem(LS_TAG_MEMORY, JSON.stringify((list || []).slice(0, 500))); } catch {}
+  return list || [];
+}
+/* একই টপিক + একই কীওয়ার্ড দু'বার নয় (নাম/বানান-ভেদে topic_id মিললে id-ই জেতে) */
+export function addTagMemory(list, entry) {
+  const kw = norm(entry.keyword), tn = norm(entry.topic_name);
+  const next = (list || []).filter(x => !(norm(x.keyword) === kw && (norm(x.topic_name) === tn || (entry.topic_id && x.topic_id === entry.topic_id))));
+  next.push({ topic_id: entry.topic_id || "", topic_name: String(entry.topic_name || "").trim(), subject_id: entry.subject_id || "", subject_name: String(entry.subject_name || "").trim(), keyword: String(entry.keyword || "").trim(), createdAt: Date.now() });
+  return saveTagMemory(next);
+}
+/* প্রশ্নে কোনো মনে-রাখা ট্যাগ মিললে সেই টপিক (allowedSubjectIds থাকলে শুধু তার ভেতরে)।
+   একাধিক টপিক মিললে প্রথমে লম্বা কীওয়ার্ড, তারপর নতুন শেখানোটা জেতে। */
+export function matchTagMemory(memory, { question }, allowedSubjectIds) {
+  const q = norm(question);
+  if (!q) return null;
+  const hits = [];
+  (memory || []).forEach(m => {
+    if (allowedSubjectIds && allowedSubjectIds.length && m.subject_id && !allowedSubjectIds.includes(m.subject_id)) return;
+    const found = findAll(q, m.keyword);
+    if (found.length) hits.push({ m, len: String(m.keyword || "").trim().length });
+  });
+  if (!hits.length) return null;
+  hits.sort((a, b) => (b.len - a.len) || ((b.m.createdAt || 0) - (a.m.createdAt || 0)));
+  const h = hits[0].m;
+  return { topic_id: h.topic_id || "", topic_name: h.topic_name, subject_id: h.subject_id || "", subject_name: h.subject_name || "", matched: [h.keyword], fromMemory: true };
+}

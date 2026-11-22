@@ -20,7 +20,8 @@ import { RichText } from "./RichText.jsx";
 import { useTypingCover, CoverOverlay, CoverToggle } from "./TypingCover.jsx";
 import { useTypingTrack } from "../../hooks/useTypingTrack.js";
 import { typingSession } from "../../core/typingStats.js";
-import { autoTopicFor, loadRules } from "../../core/autoTopic.js";
+import { autoTopicFor, loadRules, loadTagMemory, addTagMemory, matchTagMemory } from "../../core/autoTopic.js";
+import { ttSaveRule } from "../../core/topicTags.js";
 
 /* ── AI দিয়ে MCQ-এর ৩টা ভুল অপশন + ব্যাখ্যা বানানোর প্রম্পট (SingleQuestionEntryPage-এর
    নিজস্ব single-form-ও এটাই ব্যবহার করে, import করে — দুই জায়গায় আলাদা prompt না) ── */
@@ -141,7 +142,20 @@ const newPaperId=()=>"it_"+(++_paperIdCounter)+"_"+Date.now().toString(36);
 // 🆕 qtype:"written"|"mcq" + opt1-4 — MCQ সাপোর্ট (AI দিয়ে ভুল অপশন জেনারেট করা,
 // দেখো aiGenerateMcqOptions())। প্রতিটা সাব-পার্ট/flat কার্ড আলাদাভাবে Written বা
 // MCQ হতে পারে — একই গ্রুপে দুই ধরনের প্রশ্ন মিশিয়ে থাকতে কোনো বাধা নেই।
-const newPaperItem=()=>({id:newPaperId(),question:"",answer:"",explanation:"",technique:"",qtype:"written",opt1:"",opt2:"",opt3:"",opt4:""});
+const newPaperItem=()=>({id:newPaperId(),question:"",answer:"",explanation:"",technique:"",qtype:"written",opt1:"",opt2:"",opt3:"",opt4:"",direction:""});
+/* Direction (শুধু "Change the sentence as per direction" ধরনে): মূল প্রশ্নের
+   পরে ডানের ছোট বক্সে লেখা নির্দেশনা — সেভের সময় প্রশ্নের সাথে ব্র্যাকেটে
+   বোল্ড হয়ে যুক্ত হয় (যেমন: He is ill. <b>(Make it negative)</b>), যাতে
+   ছাত্র-অ্যাপে/ছাপায় সেটা ব্র্যাকেটে বোল্ড দেখায়। আগে থেকে ব্র্যাকেট থাকলে
+   আরেকটা ব্র্যাকেট বসে না। */
+const withDirection=(q,dir)=>{
+  const d=String(dir||"").trim();
+  if(!d) return String(q||"");
+  const inner=(d.startsWith("(")&&d.endsWith(")"))?d.slice(1,-1).trim():d;
+  if(!inner) return String(q||"");
+  return String(q||"").trim()+` <b>(${inner})</b>`;
+};
+const questionDisplay=it=>withDirection(it.question,it.direction);
 // 🐛 ফিক্স: আগে প্রতিটা নতুন গ্রুপ-কার্ডে ১টা মাত্র সাব-পার্ট (ক) নিয়ে শুরু হতো —
 // সন্ধি/কারক/Idioms-এর মতো টপিকে প্রায় সবসময়ই ৫টা সাব-পার্ট (ক-ঙ) থাকে, তাই প্রতিবার
 // "+ আরেকটা সাব-পার্ট" চাপা লাগতো। এখন ডিফল্টভাবে ৫টা খালি বক্স নিয়েই শুরু হয় —
@@ -152,7 +166,7 @@ const DEFAULT_SUBPARTS=5;
 const newGroupCard=(tpl)=>({id:newPaperId(),formatStyle:tpl?tpl.fmt:"plain",heading:tpl?tpl.heading:"",tplKey:tpl?tpl.key:"",
   wordBox:tpl&&tpl.key==="cloze"?Array(6).fill(""):[],passage:"",topicSel:{id:"",name:""},subjectChoice:"grammar",
   items:Array.from({length:(tpl&&tpl.rows)||DEFAULT_SUBPARTS},()=>tpl&&tpl.mcq?{...newPaperItem(),qtype:"mcq"}:newPaperItem())});
-const newFlatCard=(isGk)=>({id:newPaperId(),question:"",answer:"",explanation:"",technique:"",qtype:"written",opt1:"",opt2:"",opt3:"",opt4:"",topicSel:{id:"",name:""},subjectSel:{id:"",name:""}});
+const newFlatCard=(isGk,qtype)=>({id:newPaperId(),question:"",answer:"",explanation:"",technique:"",qtype:qtype==="mcq"?"mcq":"written",opt1:"",opt2:"",opt3:"",opt4:"",topicSel:{id:"",name:""},subjectSel:{id:"",name:""}});
 const makeInitialPaper=()=>({bangla:[newGroupCard(PAPER_TEMPLATES.bangla[0])],english:[newGroupCard(PAPER_TEMPLATES.english[0])],math:[newFlatCard(false)],gk:[newFlatCard(true)]});
 const toBn=n=>String(n).replace(/\d/g,d=>"০১২৩৪৫৬৭৮৯"[d]);
 const SUBLABELS=["ক","খ","গ","ঘ","ঙ","চ","ছ","জ","ঝ","ঞ","ট","ঠ","ড","ঢ"];
@@ -1131,9 +1145,17 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
     if(rest.length) return rest;
     return [tab==="math"?newFlatCard(false):tab==="gk"?newFlatCard(true):newGroupCard(tplListFor(tab)[0])];
   });
-  const addCard=tab=>setCards(tab,cards=>{
-    if(tab==="math") return [...cards,newFlatCard(false)];
-    if(tab==="gk") return [...cards,newFlatCard(true)];
+  /* ── নতুন প্রশ্ন যোগ: "+ নতুন প্রশ্ন যোগ করো" বাটনে আর অটোমেটিক কিছু বসে না —
+     আগে বাটন চাপলেই প্রথম অব্যবহৃত টেমপ্লেটের একটা কার্ড (৫টা খালি সাব-পার্টসহ)
+     নিজে থেকে তৈরি হয়ে যেত। এখন বাটনে প্রশ্ন-টাইপের লিস্ট (ড্রপডাউন) খোলে —
+     টাইপ করলে মিল-থাকা টাইপ সবার উপরে আসে — বেছে নিলে তবেই সেই ধরনের কার্ড
+     তৈরি হয় (নিচে addPicker দেখো)। Tab-ফ্লো / শেষ কার্ড মোছার ফলব্যাক হিসেবে
+     addCard(tab) সরাসরি ডাকলে আগের মতোই চলে (grouped: প্রথম অব্যবহৃত টেমপ্লেট;
+     flat: opts.qtype থাকলে সেটা, না থাকলে Written)। ── */
+  const addCard=(tab,opts)=>setCards(tab,cards=>{
+    if(tab==="math") return [...cards,newFlatCard(false,opts&&opts.qtype)];
+    if(tab==="gk") return [...cards,newFlatCard(true,opts&&opts.qtype)];
+    if(opts&&opts.tpl) return [...cards,newGroupCard(opts.tpl)];
     // নতুন প্রশ্নে এখনো ব্যবহার হয়নি এমন প্রথম হেডিং-টেমপ্লেট বসে (সবই ব্যবহার হলে প্রথমটা)
     const list=tplListFor(tab), used=cards.map(c=>resolveTpl(c,tab).key);
     return [...cards,newGroupCard(list.find(x=>!used.includes(x.key))||list[0])];
@@ -1253,7 +1275,7 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
         flatQRefs.current[cards[idx+1].id]?.focus();
       } else {
         pendingFocusRef.current={tab,cardId,flat:true};
-        addCard(tab);
+        addCard(tab,{qtype:cards[idx]&&cards[idx].qtype});
       }
     }
   };
@@ -1478,7 +1500,8 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
               }
               let ansText=it.answer.trim();
               let effFormat=card.formatStyle;
-              let qOut=it.question;
+              // 🆕 Direction থাকলে প্রশ্নের সাথে ব্র্যাকেটে বোল্ড হয়ে যুক্ত হয় — দেখো withDirection()
+              let qOut=withDirection(it.question,it.direction);
               const auto=detectAutoMarkup(it.question);
               if(auto.style==="fillblank"){
                 ansText=auto.answer;
@@ -1671,6 +1694,10 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
   const[userTpls,setUserTpls]=useState(()=>loadUserTpls());   // ✍️ নিজের বানানো ফরম্যাট (সেভ থাকে)
   const[delTplKey,setDelTplKey]=useState(null);               // 🗑️ মোছার ২য় ট্যাপের অপেক্ষা
   const[pickerOpen,setPickerOpen]=useState(()=>new Set());
+  // 🆕 নতুন প্রশ্ন যোগের টাইপ-পিকার: বাটন চাপলে খোলে, টাইপ করলে মিল-থাকা টাইপ
+  // সবার উপরে আসে — বেছে নিলে তবেই কার্ড তৈরি হয় (আগে বাটন চাপলেই অটো কার্ড বসত)
+  const[addPickerOpen,setAddPickerOpen]=useState(false);
+  const[addPickerQuery,setAddPickerQuery]=useState("");
   const[moreOpen,setMoreOpen]=useState(()=>new Set());     // GK: "More subject ›" খোলা কার্ডগুলো
   const toggleMore=id=>setMoreOpen(s=>{const n=new Set(s);if(n.has(id))n.delete(id);else n.add(id);return n;});
   const togglePicker=id=>setPickerOpen(s=>{const n=new Set(s);if(n.has(id))n.delete(id);else n.add(id);return n;});
@@ -1803,13 +1830,41 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
   /* 🆕 Math / GK (Written) — Topic Tag-এর রুল দিয়ে প্রশ্ন+উত্তর দেখে Topic (আর Subject) নিজে বেছে নেয়। ভুল হলে হাতে বদলালে আর কখনো ওভাররাইট করে না।
      রুল: tt_getRules (৫ মিনিট ক্যাশ), ইঞ্জিন: AutoClassify.gs-এর JS-পোর্ট (core/autoTopic.js)। মিল না থাকলে/দুই টপিক সমান-সমান হলে কিছু বসায় না। */
   const[acRules,setAcRules]=useState([]);
+  /* 🆕 হাতে-শেখানো ট্যাগ (Math/GK): প্রশ্নের ভিতর সিলেক্ট করে "🏷 ট্যাগ হিসেবে
+     যোগ করো" চাপলে সেই শব্দ এই টপিকের সাথে যুক্ত হয় — localStorage-এর স্মৃতি
+     (core/autoTopic.js: loadTagMemory/addTagMemory) + টপিকের id থাকলে সার্ভার-রুলও। */
+  const[tagMemory,setTagMemory]=useState(()=>loadTagMemory());
   useEffect(()=>{
     if(!gasSecret||!(refData?.topics||[]).length)return;
     let dead=false; loadRules(gasSecret,refData).then(r=>{ if(!dead)setAcRules(r); });
     return ()=>{ dead=true; };
   },[gasSecret,refData]);
+  const addTagFromSelection=async(tab,card)=>{
+    let sel="";
+    try{
+      const el=flatQRefs.current[card.id];
+      if(el&&el.selectionStart!=null&&el.selectionEnd!=null&&el.selectionEnd>el.selectionStart) sel=String(el.value||"").slice(el.selectionStart,el.selectionEnd).trim();
+    }catch{}
+    if(!sel){ try{ sel=String(window.getSelection?window.getSelection().toString():"").trim(); }catch{} }
+    if(!sel){ push("warn","আগে প্রশ্নের ভিতর ট্যাগ করবে এমন শব্দ/অংশ সিলেক্ট করো","প্রশ্নে শব্দটা চেপে ধরে সিলেক্ট করো, তারপর 🏷 চাপো"); return; }
+    const topicName=String(card.topicSel&&card.topicSel.name||"").trim();
+    if(!topicName){ push("warn","আগে Topic লিখো/বেছে নাও","ট্যাগটা কোন টপিকের সাথে যুক্ত হবে সেটা লাগবে"); return; }
+    const topicId=card.topicSel.id||"";
+    const subjSel=card.subjectSel||{id:"",name:""};
+    setTagMemory(addTagMemory(tagMemory,{topic_id:topicId,topic_name:topicName,subject_id:subjSel.id||"",subject_name:subjSel.name||"",keyword:sel}));
+    if(!topicId){ push("success",`🏷 "${sel}" ট্যাগ হিসেবে মনে রাখা হয়েছে`,`Topic "${topicName}" এখনো নতুন — প্রশ্ন সেভ হলে এই ট্যাগের প্রশ্নে Topic নিজে বসবে`); return; }
+    const existing=(acRules||[]).find(r=>String(r.topic_id)===String(topicId));
+    if(existing&&(existing.keywords||[]).some(k=>norm(k)===norm(sel))){ push("success",`🏷 "${sel}" আগেই এই টপিকের ট্যাগ আছে`,""); return; }
+    const rule={row:0,rule_id:existing?existing.rule_id:"",topic_id:topicId,
+      keywords:existing?[...(existing.keywords||[]),sel].join(", "):sel,
+      match_in:"question",exclude_keywords:"",min_matches:1,priority:0,require_blank:"N",answer_whole:"N",answer_max_words:"",active:"Y",note:""};
+    const res=await ttSaveRule(gasSecret,rule);
+    if(!res||res.status!=="success"){ push("warn","🏷 ট্যাগ এই ফোনে মনে রাখা হয়েছে","সার্ভার-রুল সেভ হয়নি: "+(res&&res.message||"অজানা কারণ")); return; }
+    const fresh=await loadRules(gasSecret,refData,true); setAcRules(fresh||[]);
+    push("success",`🏷 "${sel}" → ${topicName} ট্যাগ সেভ হয়েছে`,"পরের বার এই শব্দ থাকা প্রশ্নে Topic নিজে বসবে");
+  };
   useEffect(()=>{
-    if(!acRules.length||!(refData?.subjects||[]).length)return;
+    if((!acRules.length&&!tagMemory.length)||!(refData?.subjects||[]).length)return;
     const tm=setTimeout(()=>{
       const strip=t=>String(t||"").replace(/<br\s*\/?>/gi," ").replace(/<[^>]*>/g,"").replace(/&nbsp;/g," ");
       const otherNames=new Set(PAPER_TABS.filter(t=>t.key!=="gk").flatMap(t=>(t.subjectChoices||[]).map(c=>nzTopic(c.name))));
@@ -1823,15 +1878,21 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
           const q=strip(card.question).trim(), a=strip(card.answer).trim(); if(!q) return;
           const sig=q+"\u0001"+a; if(card.topicAutoSig===sig) return;                 // লেখা বদলায়নি → আবার চেষ্টা নয়
           const pickedSubj=(!card.subjAuto&&card.subjectSel&&card.subjectSel.id)?[card.subjectSel.id]:null;   // ইউজার Subject বেছে থাকলে সেটার ভেতরেই
-          const hit=autoTopicFor(acRules,{question:q,answer:a},pickedSubj||(tab==="math"?mathIds:gkIds));
-          if(hit) updateCard(tab,card.id,{topicSel:{id:hit.topic_id,name:hit.topic_name},subjectSel:{id:hit.subject_id,name:hit.subject_name},topicAuto:true,subjAuto:!pickedSubj,topicAutoSig:sig});
+          // 🆕 আগে হাতে-শেখানো ট্যাগ (স্মৃতি), তারপর সার্ভার-রুল — ইউজারের নিজের শেখানো ট্যাগের অগ্রাধিকার বেশি
+          const allowed=pickedSubj||(tab==="math"?mathIds:gkIds);
+          const hit=matchTagMemory(tagMemory,{question:q},allowed)||autoTopicFor(acRules,{question:q,answer:a},allowed);
+          if(hit){
+            const patch={topicSel:{id:hit.topic_id,name:hit.topic_name},topicAuto:true,subjAuto:!pickedSubj,topicAutoSig:sig};
+            if(String(hit.subject_name||"").trim()) patch.subjectSel={id:hit.subject_id,name:hit.subject_name};
+            updateCard(tab,card.id,patch);
+          }
           else if(card.topicAuto) updateCard(tab,card.id,{topicSel:{id:"",name:""},...(card.subjAuto?{subjectSel:{id:"",name:""}}:{}),topicAuto:false,subjAuto:false,topicAutoSig:sig});   // লেখা বদলে রুল আর মেলে না → আগের অটো-বাছাই সরাও
           else updateCard(tab,card.id,{topicAutoSig:sig});
         });
       });
     },900);
     return ()=>clearTimeout(tm);
-  },[paper,acRules,refData]);
+  },[paper,acRules,tagMemory,refData]);
 
   /* ── Tab / Shift+Tab নেভিগেশন (সব লেআউটে একই নিয়ম) ──
      যেকোনো লেখার ঘরে Tab চাপলে স্ক্রিনের ক্রমে পরের ঘরে যায়: প্রশ্ন → (বাক্য/অপশন) → উত্তর → পরের প্রশ্ন;
@@ -1858,7 +1919,7 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
     const cards=paper[activeTab]||[], last=cards[cards.length-1];
     if(!last)return;
     if(tabDef.grouped){ pendingFocusRef.current={tab:activeTab,cardId:last.id,flat:false}; addSubItem(activeTab,last.id); }
-    else { pendingFocusRef.current={tab:activeTab,cardId:last.id,flat:true}; addCard(activeTab); }
+    else { pendingFocusRef.current={tab:activeTab,cardId:last.id,flat:true}; addCard(activeTab,{qtype:last.qtype}); }
   };
 
   const psCtl=(card,it,opts)=>(
@@ -2013,6 +2074,18 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
         return (
           <div className="ps-row st" key={it.id}>
             <span className="ps-lab">{psLab(idx)}</span>{mkQ(it,idx,isFill)}{ctl}
+            {/* 🆕 Direction (শুধু "Change the sentence as per direction" ধরনে): মূল
+                প্রশ্নের পরে, উত্তরের আগে, ডানে ছোট বক্স — Tab চাপলে প্রশ্ন → Direction
+                → উত্তর ক্রমে যায় (ps-in ক্লাসের কারণে psTabNav-এ ধরা পড়ে)। সেভের সময়
+                এটা প্রশ্নের সাথে ব্র্যাকেটে বোল্ড হয়ে যুক্ত হয় — দেখো withDirection()। */}
+            {tpl.hasDirection&&(
+              <div className="ps-l2" style={{justifyContent:"flex-end"}}>
+                <span>Direction:</span>
+                <input className="ps-in" style={{maxWidth:230}} value={it.direction||""}
+                  onChange={e=>updateItem(activeTab,card.id,it.id,{direction:e.target.value})}
+                  placeholder="(যেমন: Make it negative)"/>
+              </div>
+            )}
             {card.formatStyle==="fillblank"
               ? <div className="ps-l2 ps-hint" style={{margin:0}}>_ফাঁকা শব্দ_ দিয়ে মার্ক করো — মার্ক করা শব্দই উত্তর</div>
               : <div className="ps-l2"><span>{pre}</span>{mkA(it,idx)}</div>}
@@ -2147,6 +2220,15 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
     const mcq=card.qtype==="mcq";
     const ex=expandedItems.has(card.id);
     const solHasText=!!String(card.explanation||"").trim();          // সমাধান লেখা থাকলে সবসময় দেখায় (লুকিয়ে ডেটা হারানো যাবে না)
+    // 🆕 এই টপিকে শেখানো ট্যাগগুলো (স্মৃতি + সার্ভার-রুল) — Topic বক্সের নিচে দেখায়
+    const learnedTags=(()=>{
+      const tn=norm(card.topicSel&&card.topicSel.name);
+      if(!tn) return [];
+      const fromMem=tagMemory.filter(m=>norm(m.topic_name)===tn).map(m=>m.keyword);
+      const rule=card.topicSel.id?(acRules||[]).find(r=>String(r.topic_id)===String(card.topicSel.id)):null;
+      const fromRule=rule?(rule.keywords||[]):[];
+      return [...new Set([...fromMem,...fromRule])].slice(0,12);
+    })();
     const solShown=isMath&&(solOpen.has(card.id)||solHasText);
     return (
       <div key={card.id} className="ps-sheet">
@@ -2157,6 +2239,13 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
           <span className="ps-ac">
             <button type="button" tabIndex={-1} className="ps-mini" title="Written ⇄ MCQ" onClick={()=>updateCard(activeTab,card.id,{qtype:mcq?"written":"mcq"})}>{mcq?"❓":"✍️"}</button>
             <button type="button" tabIndex={-1} className="ps-mini" title="ব্যাখ্যা / টেকনিক" onClick={()=>toggleExpand(card.id)}>{ex?"▲":"ℹ️"}</button>
+            {/* 🆕 🏷 ট্যাগ শেখানো (গণিত/GK): প্রশ্নে কোনো শব্দ/অংশ সিলেক্ট করে এই
+                বাটন চাপলে সেটা এই Topic-এর ট্যাগ হিসেবে যুক্ত হয় — পরের বার সেই
+                ট্যাগযুক্ত প্রশ্নে Topic নিজে বসবে। onMouseDown preventDefault —
+                নইলে বাটনে ক্লিকেই প্রশ্নের সিলেকশন হারিয়ে যেত। */}
+            <button type="button" tabIndex={-1} className="ps-mini" title="প্রশ্নে সিলেক্ট করা শব্দ/অংশ এই Topic-এর ট্যাগ হিসেবে যোগ করো"
+              onMouseDown={e=>e.preventDefault()}
+              onClick={()=>addTagFromSelection(activeTab,card)}>🏷</button>
             <button type="button" tabIndex={-1} className="ps-x" title="এই প্রশ্নটা বাদ দাও" onClick={()=>removeCard(activeTab,card.id)}>❌</button>
           </span>
           {(!isMath&&ex)&&(
@@ -2258,6 +2347,9 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
                   inputStyle={pcField} lightTheme
                 />
               </div>
+          {learnedTags.length>0&&(
+            <div style={{fontSize:10,color:PC.muted,margin:"-2px 0 8px"}}>🏷 শেখা ট্যাগ: {learnedTags.join(" · ")}</div>
+          )}
         </div>
       </div>
     );
@@ -2304,7 +2396,7 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
                             {(c.passage||"").trim()&&<div style={{fontSize:11,color:PC.muted,marginBottom:4,whiteSpace:"pre-wrap"}}><RichText text={c.passage}/></div>}
                             {(c.items||[]).filter(it=>(it.question||"").trim()||(it.answer||"").trim()).map((it,ii)=>(
                               <div key={it.id||ii} style={{fontSize:12,color:PC.ink,marginTop:3,whiteSpace:"pre-wrap"}}>
-                                {!noSubLabel(c,t.key)&&<b>{SUBLABELS[(c.items||[]).indexOf(it)]||ii+1}) </b>}<RichText text={it.question}/>
+                                {!noSubLabel(c,t.key)&&<b>{SUBLABELS[(c.items||[]).indexOf(it)]||ii+1}) </b>}<RichText text={questionDisplay(it)}/>
                                 {(it.answer||"").trim()&&<div style={{color:PC.answerText,fontWeight:700,marginLeft:14}}>✅ <RichText text={it.answer}/></div>}
                               </div>
                             ))}
@@ -2449,11 +2541,47 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
         {(paper[activeTab]||[]).map((card,ci)=>tabDef.grouped?renderGroupCard(card,ci):renderFlatCard(card,ci))}
       </div>
 
-      <button onClick={()=>addCard(activeTab)}
-        style={{width:"100%",marginBottom:16,background:"transparent",border:`1.5px dashed ${PC.ink}`,borderRadius:10,
-          color:PC.ink,fontSize:12.5,fontWeight:800,padding:10,cursor:"pointer"}}>
-        + নতুন {tabDef.grouped?"প্রশ্ন/গ্রুপ":"প্রশ্ন"} যোগ করো
+      {/* 🆕 নতুন প্রশ্ন যোগ — বাটন চাপলে আর অটোমেটিক কিছু যুক্ত হয় না; প্রশ্ন-টাইপের
+          লিস্ট (ড্রপডাউন) খোলে, অক্ষর টাইপ করলে মিল-থাকা টাইপ প্রথমের দিকে আসে।
+          বাংলা/ইংরেজি ট্যাবে টেমপ্লেট-লিস্ট (নিজের সেভ করা ফরম্যাটসহ), গণিত/GK-তে
+          Written / MCQ — বেছে নিলে তবেই সেই ধরনের ফাঁকা কার্ড তৈরি হয়। */}
+      <button onClick={()=>{ setAddPickerQuery(""); setAddPickerOpen(v=>!v); }}
+        style={{width:"100%",marginBottom:addPickerOpen?8:16,background:addPickerOpen?PC.ink:"transparent",border:`1.5px dashed ${PC.ink}`,borderRadius:10,
+          color:addPickerOpen?"#fff":PC.ink,fontSize:12.5,fontWeight:800,padding:10,cursor:"pointer"}}>
+        + নতুন {tabDef.grouped?"প্রশ্ন/গ্রুপ":"প্রশ্ন"} যোগ করো {addPickerOpen?"▴":"▾"}
       </button>
+      {addPickerOpen&&(()=>{
+        const q=norm(addPickerQuery);
+        const raw=tabDef.grouped
+          ? [...pickerTplListFor(activeTab),CUSTOM_TPL].map(t=>({key:t.key,title:t.title,sub:t.userDefined?"⭐ নিজের ফরম্যাট":"",tpl:t}))
+          : [{key:"written",title:"Written প্রশ্ন",sub:"প্রশ্ন + উত্তর",qtype:"written"},
+             {key:"mcq",title:"MCQ প্রশ্ন",sub:"৪টা অপশনসহ",qtype:"mcq"}];
+        const score=o=>{ if(!q) return 0; const t=norm(o.title+" "+(o.sub||"")); if(t.startsWith(q)) return 2; if(t.includes(q)) return 1; return -1; };
+        const list=raw.map((o,i)=>({o,i,s:score(o)})).filter(x=>x.s>=0).sort((a,b)=>b.s-a.s||a.i-b.i).map(x=>x.o);
+        const pick=o=>{
+          setAddPickerOpen(false); setAddPickerQuery("");
+          if(tabDef.grouped) addCard(activeTab,{tpl:o.tpl});
+          else addCard(activeTab,{qtype:o.qtype});
+        };
+        return (
+          <div style={{background:"#fff",border:`1px solid ${PC.border}`,borderRadius:10,marginBottom:16,overflow:"hidden"}}>
+            <input className="ps-in" autoFocus value={addPickerQuery}
+              onChange={e=>setAddPickerQuery(e.target.value)}
+              onKeyDown={e=>{ if(e.key==="Enter"&&list.length){ e.preventDefault(); pick(list[0]); } if(e.key==="Escape") setAddPickerOpen(false); }}
+              placeholder="টাইপ করো — যেমন: সন্ধি, voice, MCQ..."
+              style={{borderBottom:`1px solid ${PC.border}`,padding:"10px 12px"}}/>
+            {list.length===0?(
+              <div style={{padding:"12px",fontSize:12,color:PC.muted,textAlign:"center"}}>কোনো টাইপ মিললো না</div>
+            ):list.map((o,idx)=>(
+              <button key={o.key} type="button" onClick={()=>pick(o)}
+                style={{display:"block",width:"100%",textAlign:"left",border:0,borderBottom:idx<list.length-1?"1px solid #eee":"0",
+                  background:"#fff",color:PC.ink,fontSize:13,padding:"9px 12px",cursor:"pointer",fontFamily:"inherit"}}>
+                {o.title}{o.sub? <span style={{fontSize:11,color:PC.muted,marginLeft:6}}>· {o.sub}</span>:null}
+              </button>
+            ))}
+          </div>
+        );
+      })()}
 
       <div style={{position:"sticky",bottom:8,background:PC.bg,paddingTop:8}}>
         {/* 🆕 Save as Draft — একাধিক নামসহ খসড়া, Post+Institution+সাল দিয়ে

@@ -40,7 +40,7 @@ export const PAPER_TEMPLATES={
     {key:"wspell", title:"Word Spelling",                          heading:"Word Spelling:",                                  fmt:"table", lay:"tbl", cols:["Wrong Spelling","Correct Spelling"]},
     {key:"makesen",title:"Make a sentence with the following words",heading:"Make a sentence with the following words:",      fmt:"plain", lay:"pair", sep:"=", third:{field:"explanation",pre:"Sentence:"}},
     {key:"idiom_en",title:"Idioms and Phrases",                    heading:"Idioms and Phrases:",                             fmt:"plain", lay:"pair", sep:"=", third:{field:"explanation",pre:"Sentence:"}},
-    {key:"transf", title:"Change the sentence as per direction / speech", heading:"Change the sentence as per direction:",    fmt:"plain", lay:"stack", pre:"Ans:"},
+    {key:"transf", title:"Change the sentence as per direction / speech", heading:"Change the sentence as per direction:",    fmt:"plain", lay:"stack", pre:"Ans:", hasDirection:true},
     {key:"voice",  title:"Change the voice",                       heading:"Change the voice:",                               fmt:"plain", lay:"stack", pre:"Ans:"},
     {key:"correct",title:"Correct the following sentences",        heading:"Correct the following sentences:",                fmt:"plain", lay:"stack", pre:"Ans:"},
     {key:"para",   title:"Write paragraph",                        heading:"Write paragraph:",                                fmt:"plain", lay:"stack", pre:"Ans:"},
