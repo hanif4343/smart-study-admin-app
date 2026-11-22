@@ -140,7 +140,18 @@ export default function App(){
     return ()=>{ cancelled=true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[]);
-  const[page,setPage]=useState("dashboard");
+  // 🆕 রিস্টার্ট-সুরক্ষা (OTG খুলে গেলে / কম RAM-এ প্রসেস মরলে অ্যাপ রিলোড হয়):
+  // শেষ পেজটা localStorage-এ মনে রাখা হয় — অ্যাপ আবার খুললে হোমে না গিয়ে ঠিক সেই
+  // পেজেই ফেরে। টাইপ করা লেখা তো অটো-ড্রাফটেই থাকে (LS_DRAFT_PAPER/LS_DRAFT_SINGLE),
+  // এখন পেজটাও ফিরবে — রিস্টার্টটা আর কাজ কেটে দেওয়ার মতো মনে হবে না।
+  const[page,setPage]=useState(()=>{
+    try{
+      const p=localStorage.getItem("ss_admin_last_page");
+      const known=["dashboard","students","content","notify","reports","techniques","review","uploaderhub","bulkupload","singleentry","typing","joblauncher","qbankconv","questiongen","modeltest","aiimport","multiimport"];
+      return p&&known.includes(p)?p:"dashboard";
+    }catch{ return "dashboard"; }
+  });
+  useEffect(()=>{ try{ localStorage.setItem("ss_admin_last_page",page); }catch{} },[page]);
   const[toasts,push]=useToasts();
   useEffect(()=>{ startSpellCheck(); },[]);   // 🆕 ইংরেজি বানান-পরীক্ষা (লাল ঢেউ-দাগ + সাজেশন) — সব টেক্সট-ঘরে
   const[tick,setTick]=useState(0);
