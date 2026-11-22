@@ -600,6 +600,19 @@ function PsTA({value,onChange,onKeyDown,taRef,className,math,cover,track=true,tl
     const sel=window.getSelection(); const txt=sel?sel.toString():""; if(!txt)return;
     document.execCommand("insertHTML",false,'<span class="ps-sqrt">'+psEsc(txt)+'</span>');
   };
+  const makeFraction=()=>{                                 // 🆕 সিলেক্ট করা "ওপর÷নিচ" (বা "ওপর/নিচ") ভগ্নাংশে বদলাও —
+                                                           // টাইপে ভগ্নাংশ না-হয়ে গেলে বা পেস্ট করা লেখায় হাতে করে দেওয়ার জন্য
+    const h=hostRef.current; if(!h)return; h.focus();
+    const c=psCaret(h); if(!c||c.s===c.e)return;
+    const v=psSerialize(h), raw=v.slice(c.s,c.e);
+    const conv=psFractionize(raw.replace(/\//g,"÷"));
+    if(conv===raw.replace(/\//g,"÷"))return;               // ÷-ই নেই বা ওপর/নিচের এক পাশ ফাঁকা — কিছু করার নেই
+    psSetCaret(h,c.s,c.e);
+    lastAuto.current={start:c.s,repl:conv,original:raw.replace(/÷/g,"/"),tail:"",caret:c.s+conv.length};
+    skipN.current=1;
+    document.execCommand("insertHTML",false,psToHTML(conv));
+    psSetCaret(h,c.s+conv.length);
+  };
   const applyBoth=()=>{
     const h=hostRef.current; if(!h)return; h.focus();
     const b=document.queryCommandState("bold"), u=document.queryCommandState("underline");
@@ -626,6 +639,36 @@ function PsTA({value,onChange,onKeyDown,taRef,className,math,cover,track=true,tl
             ev.preventDefault();
             if(isNL){ psExitAuto(h,ao.el,""); document.execCommand("insertLineBreak"); }
             else psExitAuto(h,ao.el,ev.data);
+            // 🆕 √/ঘাত/নিচের-অক্ষর থেকে বেরোনোর অক্ষরটাই টোকেনের শেষ — এই অক্ষরে
+            // টোকেনের গণিত-রূপান্তরও (ভগ্নাংশ) চালাও। নইলে "1÷a³" এর মতো টোকেনের
+            // ভগ্নাংশ এই অক্ষরে আর হয় না: বেরোনোর স্পেসটা শুধু এলিমেন্ট-থেকে-বেরোতেই
+            // খরচ হয়, আর পরের স্পেসের run-এ শুধু "=" থাকে বলে ভগ্নাংশ আর ধরা পড়ে
+            // না — ঘর না-ছাড়া পর্যন্ত ÷-ই থেকে যায়। (বাগ: "a = √3 + √2 হলে,
+            // a³ + 1÷a³ = কত?" — 1÷a³ ভগ্নাংশ হয়নি।)
+            {
+              const boundary=isNL||ev.data===" ";
+              const v2=psSerialize(h), cc=psCaret(h);
+              if(cc&&cc.s>0){
+                const end=cc.s, rawEnd=boundary?end-1:end;
+                const before=v2.slice(0,rawEnd);
+                const runStart=Math.max(before.lastIndexOf(" "),before.lastIndexOf("\n"))+1;
+                const rawRun=before.slice(runStart);
+                let run=rawRun;
+                // ঘাতের ঠিক পরেই টাইপ করা / বা * — সাধারণ পথের মতো ÷ / ×-এ বদলাও
+                // (নইলে "/" কাঁচা থেকে যায়, আর ভগ্নাংশও হয় না)
+                if(!boundary&&/[*/]$/.test(run)) run=run.slice(0,-1)+(run.endsWith("/")?"÷":"×");
+                if(run&&PS_MATH_TRIGGER.test(run)){
+                  const conv=psMathConvert(run);
+                  if(conv!==rawRun){
+                    psSetCaret(h,runStart,end);
+                    lastAuto.current={start:runStart,repl:conv,original:rawRun.replace(/÷/g,"/"),tail:boundary?(isNL?"\n":" "):"",caret:runStart+conv.length+(boundary?1:0)};
+                    skipN.current=1;
+                    document.execCommand("insertHTML",false,psToHTML(conv)+(boundary?(isNL?"<br>"+(end===v2.length?"<br>":""):" "):""));
+                    psSetCaret(h,runStart+conv.length+(boundary?1:0));
+                  }
+                }
+              }
+            }
             return;
           }
         }
@@ -827,6 +870,7 @@ function PsTA({value,onChange,onKeyDown,taRef,className,math,cover,track=true,tl
             <button type="button" title="ঘাত / সুপারস্ক্রিপ্ট (x²)" onClick={()=>exec("superscript")}>x²</button>
             <button type="button" title="নিচের ছোট অক্ষর (x₂)" onClick={()=>exec("subscript")}>x₂</button>
             <button type="button" title="বর্গমূল (√)" onClick={wrapSqrt}>√</button>
+            <button type="button" title="সিলেক্ট করা ভাগ (÷) ভগ্নাংশে বদলাও" onClick={makeFraction}>½</button>
           </>}
           <button type="button" title="সিলেক্ট করা লেখা Google-এ সার্চ করো" onClick={googleSelected}><span style={{fontWeight:800,color:"#4285F4"}}>G</span></button>
           <button type="button" title="ফরম্যাট মুছো" onClick={()=>exec("removeFormat")}>✖</button>
