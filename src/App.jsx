@@ -512,6 +512,7 @@ export default function App(){
             <button className={`atab${page==="reports"?" on":""}`} onClick={()=>goPage("reports")}>🚨 Reports{reportBadge>0?` (${reportBadge})`:""}</button>
             <button className={`atab${page==="techniques"?" on":""}`} onClick={()=>goPage("techniques")}>🧠 Techniques{techBadge>0?` (${techBadge})`:""}</button>
             <button className={`atab${page==="review"?" on":""}`} onClick={()=>goPage("review")}>🔎 Review</button>
+            <button className={`atab${page==="imports"   ?" on":""}`} onClick={()=>goPage("imports")}>📥 Imports</button>
           </div>
         </div>
         <div style={{display:page==="reports"   ?"block":"none"}}><ReportsPage   push={push} tick={tick} deepLinkKey={reportDeepLinkKey} onDeepLinkHandled={()=>setReportDeepLinkKey(null)}/></div>
