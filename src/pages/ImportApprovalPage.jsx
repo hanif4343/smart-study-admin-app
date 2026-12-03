@@ -2,14 +2,22 @@
    GAS ImportQueue-তে pending থাকা প্রশ্নপত্রের তালিকা। প্রিভিউতে পুরো
    প্রশ্ন-উত্তর, টপিক ও হিসাব দেখে অনুমোদন দেওয়া যায়; অনুমোদন দিলে GAS
    approve_import দিয়ে প্রশ্নগুলো QBank-এ বসায়; বাতিল করলে rejected হয়ে
-   যায় (একই পত্র পরে আবার পাঠানো যায়)। অনুমোদনের আগে ছাত্ররা কিছুই দেখে না। */
-import React, { useState, useEffect, useCallback } from "react";
+   যায় (একই পত্র পরে আবার পাঠানো যায়)। অনুমোদনের আগে ছাত্ররা কিছুই দেখে না।
+
+   দ্রুত এন্ট্রির ব্যবস্থা:
+   - কার্ডেই Written/MCQ মার্ক (GAS v11 তালিকাতেই হিসাব দেয়; পুরনো GAS
+     হলে প্রিভিউ ব্যাকগ্রাউন্ডে আগে থেকে লোড হয়ে মার্ক বসে যায়)।
+   - অনুমোদন চাপলেই পপআপ বন্ধ, কাজ ব্যাকগ্রাউন্ডে — কার্ডে % প্রগ্রেস।
+   - "সব অনুমোদন" এক ক্লিকে: ৫টি করে ব্যাচে GAS approve_imports
+     (Publish ব্যাচপ্রতি একবার), পুরনো GAS হলে একে একে approve_import। */
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { C } from "../core/config.js";
 import { GAS } from "../core/config.js";
 import { useSharedGasSecret } from "../core/gasSecret.js";
 import { GasSecretStatus } from "../components/shared/GasSecretStatus.jsx";
 
 const OPT_LABELS = ["ক", "খ", "গ", "ঘ"];
+const BATCH_SIZE = 5;
 
 /* fillblank-এর _শব্দ_ মার্কিংকে আন্ডারলাইন করে দেখায় */
 function renderQuestion(text) {
@@ -25,6 +33,49 @@ function countBy(rows, key) {
   const m = {};
   rows.forEach((r) => { const k = r[key] || "—"; m[k] = (m[k] || 0) + 1; });
   return Object.entries(m).sort((a, b) => b[1] - a[1]);
+}
+
+/* Written/MCQ মার্ক: তালিকার হিসাব (GAS v11) বা লোড করা প্রিভিউ থেকে */
+function typeInfo(imp, previews) {
+  let w = imp.writtenCount, m = imp.mcqCount;
+  if (w == null && previews[imp.importId]) {
+    const rows = previews[imp.importId];
+    m = rows.filter((r) => r.qType === "MCQ").length;
+    w = rows.length - m;
+  }
+  if (w == null) return null;
+  if (w > 0 && m > 0) return { label: `লিখিত ${w} + MCQ ${m}`, color: C.yellow };
+  if (m > 0) return { label: `MCQ ${m}টি`, color: C.purple };
+  return { label: `লিখিত ${w}টি`, color: C.accent };
+}
+
+function TypeBadge({ imp, previews }) {
+  const t = typeInfo(imp, previews);
+  if (!t) return <span style={{ ...chip(C), color: C.muted }}>ধরন লোড হচ্ছে…</span>;
+  return (
+    <span style={{
+      ...chip(C), color: t.color, borderColor: t.color, fontWeight: 800,
+    }}>{t.label}</span>
+  );
+}
+
+function ProgressBar({ pct, stage }) {
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{
+        height: 8, borderRadius: 999, background: C.panel,
+        border: `1px solid ${C.border}`, overflow: "hidden",
+      }}>
+        <div style={{
+          height: "100%", width: `${Math.min(100, Math.max(0, pct))}%`,
+          background: C.green, transition: "width .4s ease",
+        }} />
+      </div>
+      <div style={{ color: C.muted, fontSize: 12, marginTop: 4 }}>
+        {stage} · {Math.round(pct)}%
+      </div>
+    </div>
+  );
 }
 
 function Preview({ rows }) {
@@ -98,12 +149,17 @@ export function ImportApprovalPage({ push, tick }) {
   const [gasSecret] = useSharedGasSecret();
   const [imports, setImports] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState("");
   const [previewImp, setPreviewImp] = useState(null);
   const [previews, setPreviews] = useState({});
   const [previewBusyId, setPreviewBusyId] = useState(null);
   const [previewError, setPreviewError] = useState({});
+  /* ব্যাকগ্রাউন্ড অনুমোদনের অবস্থা: id → {pct, stage, failed} */
+  const [progress, setProgress] = useState({});
+  const [approveAll, setApproveAll] = useState(null); // {total, done, failed}
+  const [confirmAll, setConfirmAll] = useState(false);
+  const timers = useRef({});
+  const preloadRun = useRef(0);
 
   const load = useCallback(async () => {
     if (!GAS) { setError("GAS URL সেট করা নেই"); return; }
@@ -121,6 +177,29 @@ export function ImportApprovalPage({ push, tick }) {
   }, [gasSecret]);
 
   useEffect(() => { load(); }, [load, tick]);
+
+  /* পুরনো GAS-এ তালিকায় ধরন-হিসাব নেই — প্রিভিউ ব্যাকগ্রাউন্ডে আগে থেকে
+     লোড করে রাখা হয়, যাতে কার্ডে Written/MCQ মার্ক আসে আর পপআপও
+     সঙ্গে সঙ্গে খোলে। GAS v11-এ হিসাব তালিকাতেই থাকে, তখন এই লোড
+     শুধু প্রিভিউ প্রিলোডের কাজ করে। */
+  useEffect(() => {
+    if (!imports.length || !gasSecret) return;
+    const run = ++preloadRun.current;
+    (async () => {
+      for (const imp of imports) {
+        if (preloadRun.current !== run) return;
+        if (previews[imp.importId]) continue;
+        try {
+          const resp = await fetch(`${GAS}?action=getImport&importId=${encodeURIComponent(imp.importId)}&secret=${encodeURIComponent(gasSecret)}`);
+          const data = await resp.json().catch(() => ({}));
+          if (data.result === "success" && preloadRun.current === run) {
+            setPreviews((p) => ({ ...p, [imp.importId]: data.rows || [] }));
+          }
+        } catch (_) { /* প্রিলোড ব্যর্থ হলে পপআপে আবার চেষ্টা হবে */ }
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imports, gasSecret]);
 
   const openPreview = async (imp) => {
     setPreviewImp(imp);
@@ -141,66 +220,192 @@ export function ImportApprovalPage({ push, tick }) {
     setPreviewBusyId(null);
   };
 
-  const decide = async (type, imp) => {
-    setBusyId(imp.importId);
-    try {
-      const resp = await fetch(GAS, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain" },
-        body: JSON.stringify({ secret: gasSecret, type, importId: imp.importId }),
+  const setProg = (id, pct, stage, failed) =>
+    setProgress((p) => ({ ...p, [id]: { pct, stage, failed: !!failed } }));
+
+  /* একক অনুমোদনের ধাপ-ভিত্তিক %: সার্ভার চলমান % জানায় না, তাই ধাপ
+     অনুযায়ী এগোয় (পাঠানো → সার্ভারে লেখা → Publish), শেষে ১০০%। */
+  const startStaged = (id) => {
+    setProg(id, 8, "পাঠানো হচ্ছে");
+    timers.current[id] = setInterval(() => {
+      setProgress((p) => {
+        const cur = p[id];
+        if (!cur || cur.failed) return p;
+        const pct = Math.min(90, cur.pct + 6);
+        const stage = pct < 35 ? "পাঠানো হচ্ছে" : pct < 70 ? "সার্ভারে লেখা হচ্ছে" : "Publish হচ্ছে";
+        return { ...p, [id]: { pct, stage, failed: false } };
       });
-      const data = await resp.json().catch(() => ({}));
+    }, 500);
+  };
+  const stopStaged = (id) => {
+    if (timers.current[id]) { clearInterval(timers.current[id]); delete timers.current[id]; }
+  };
+
+  const postGas = async (body) => {
+    const resp = await fetch(GAS, {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ secret: gasSecret, ...body }),
+    });
+    return resp.json().catch(() => ({}));
+  };
+
+  const removeImport = (id) => {
+    setImports((list) => list.filter((x) => x.importId !== id));
+    setProgress((p) => { const n = { ...p }; delete n[id]; return n; });
+  };
+
+  /* অনুমোদন/বাতিল: পপআপ সঙ্গে সঙ্গে বন্ধ, কাজ ব্যাকগ্রাউন্ডে চলে */
+  const decide = async (type, imp) => {
+    if (previewImp && previewImp.importId === imp.importId) setPreviewImp(null);
+    if (type === "approve_import") startStaged(imp.importId);
+    else setProg(imp.importId, 40, "বাতিল হচ্ছে");
+    try {
+      const data = await postGas({ type, importId: imp.importId });
+      stopStaged(imp.importId);
       if (data.result === "success") {
+        setProg(imp.importId, 100, type === "approve_import" ? "অনুমোদন হয়ে গেছে" : "বাতিল হয়ে গেছে");
         push("success", type === "approve_import" ? "✅ অনুমোদন হয়েছে" : "বাতিল হয়েছে",
           `${imp.institution} — ${imp.post}` + (type === "approve_import"
             ? (data.published > 0 ? " · Publish হয়ে গেছে" : " · Publish হয়নি, Publish Now দিন")
             : ""));
-        if (previewImp && previewImp.importId === imp.importId) setPreviewImp(null);
-        load();
+        setTimeout(() => removeImport(imp.importId), 700);
       } else {
+        setProg(imp.importId, 0, "ব্যর্থ: " + (data.error || data.message || "অজানা সমস্যা"), true);
         push("error", "❌ ব্যর্থ হয়েছে", data.error || data.message || "");
       }
     } catch (e) {
+      stopStaged(imp.importId);
+      setProg(imp.importId, 0, "নেটওয়ার্ক সমস্যা", true);
       push("error", "❌ নেটওয়ার্ক সমস্যা", e.message || String(e));
     }
-    setBusyId(null);
   };
+
+  /* সব অনুমোদন: ৫টি করে ব্যাচ (GAS v11 approve_imports — Publish
+     ব্যাচপ্রতি একবার); ব্যাচ অ্যাকশন না থাকলে একে একে approve_import। */
+  const approveAllNow = async () => {
+    const pending = imports.filter((x) => !progress[x.importId] || progress[x.importId].failed);
+    if (!pending.length) return;
+    setConfirmAll(false);
+    setApproveAll({ total: pending.length, done: 0, failed: 0 });
+    let done = 0, failed = 0;
+    const byId = Object.fromEntries(pending.map((x) => [x.importId, x]));
+    for (let i = 0; i < pending.length; i += BATCH_SIZE) {
+      const chunk = pending.slice(i, i + BATCH_SIZE);
+      chunk.forEach((x) => setProg(x.importId, 30, "ব্যাচে অনুমোদন হচ্ছে"));
+      let handled = false;
+      try {
+        const data = await postGas({ type: "approve_imports", importIds: chunk.map((x) => x.importId) });
+        if (data.result === "success" && Array.isArray(data.results)) {
+          handled = true;
+          data.results.forEach((r) => {
+            if (r.result === "success") {
+              done++;
+              setProg(r.importId, 100, "অনুমোদন হয়ে গেছে");
+              setTimeout(() => removeImport(r.importId), 700);
+            } else {
+              failed++;
+              setProg(r.importId, 0, "ব্যর্থ: " + (r.error || "অজানা সমস্যা"), true);
+            }
+          });
+        }
+      } catch (_) { /* নিচে একে একে চেষ্টা */ }
+      if (!handled) {
+        for (const x of chunk) {
+          startStaged(x.importId);
+          try {
+            const data = await postGas({ type: "approve_import", importId: x.importId });
+            stopStaged(x.importId);
+            if (data.result === "success") {
+              done++;
+              setProg(x.importId, 100, "অনুমোদন হয়ে গেছে");
+              setTimeout(() => removeImport(x.importId), 700);
+            } else {
+              failed++;
+              setProg(x.importId, 0, "ব্যর্থ: " + (data.error || data.message || "অজানা সমস্যা"), true);
+            }
+          } catch (e) {
+            stopStaged(x.importId);
+            failed++;
+            setProg(x.importId, 0, "নেটওয়ার্ক সমস্যা", true);
+          }
+          setApproveAll({ total: pending.length, done: done + failed, failed });
+        }
+      }
+      setApproveAll({ total: pending.length, done: done + failed, failed });
+    }
+    push(failed ? "error" : "success",
+      failed ? "সব অনুমোদন শেষ — কিছু ব্যর্থ" : "✅ সব অনুমোদন হয়ে গেছে",
+      `${done}টি সফল${failed ? ` · ${failed}টি ব্যর্থ (কার্ডে কারণ দেখুন)` : ""}`);
+    setTimeout(() => setApproveAll(null), 1500);
+    load();
+  };
+
+  const pendingCount = imports.filter((x) => !progress[x.importId] || progress[x.importId].failed).length;
 
   return (
     <div className="page">
       <GasSecretStatus />
-      <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "10px 0" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, margin: "10px 0", flexWrap: "wrap" }}>
         <h3 style={{ margin: 0, flex: 1 }}>📥 অনুমোদনের অপেক্ষায় প্রশ্নপত্র</h3>
+        {pendingCount > 0 && !approveAll && (
+          <button className="btn" disabled={loading}
+            style={confirmAll
+              ? { background: C.green, color: "#fff", border: "none", fontWeight: 800 }
+              : { color: C.green, fontWeight: 700 }}
+            onClick={() => confirmAll ? approveAllNow() : setConfirmAll(true)}>
+            {confirmAll ? `নিশ্চিত? ${pendingCount}টি অনুমোদন হবে` : `✅ সব অনুমোদন (${pendingCount})`}
+          </button>
+        )}
         <button className="btn" onClick={load} disabled={loading}>রিফ্রেশ</button>
       </div>
+      {approveAll && (
+        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: 12, marginBottom: 10 }}>
+          <div style={{ fontWeight: 700, fontSize: 13 }}>
+            সব অনুমোদন চলছে — {approveAll.done}/{approveAll.total}টি শেষ
+            {approveAll.failed ? ` · ${approveAll.failed}টি ব্যর্থ` : ""}
+          </div>
+          <ProgressBar pct={approveAll.total ? (approveAll.done / approveAll.total) * 100 : 0} stage="সামগ্রিক অগ্রগতি" />
+        </div>
+      )}
       {loading && <p style={{ color: C.muted }}>লোড হচ্ছে…</p>}
       {error && <p style={{ color: C.red }}>{error}</p>}
       {!loading && !error && imports.length === 0 && (
         <p style={{ color: C.muted }}>এখন কোনো প্রশ্নপত্র অনুমোদনের অপেক্ষায় নেই।</p>
       )}
-      {imports.map((imp) => (
-        <div key={imp.importId} style={{
-          background: C.card, border: `1px solid ${C.border}`, borderRadius: 12,
-          padding: 14, marginBottom: 10,
-        }}>
-          <div style={{ fontWeight: 700 }}>{imp.institution} — {imp.post}</div>
-          <div style={{ color: C.muted, fontSize: 13, margin: "4px 0 10px" }}>
-            সাল {imp.year} · পরীক্ষা {imp.examDate} · {imp.questionCount}টি প্রশ্ন
+      {imports.map((imp) => {
+        const prog = progress[imp.importId];
+        const busy = prog && !prog.failed;
+        return (
+          <div key={imp.importId} style={{
+            background: C.card, border: `1px solid ${C.border}`, borderRadius: 12,
+            padding: 14, marginBottom: 10,
+          }}>
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
+              <div style={{ fontWeight: 700, flex: 1 }}>{imp.institution} — {imp.post}</div>
+              <TypeBadge imp={imp} previews={previews} />
+            </div>
+            <div style={{ color: C.muted, fontSize: 13, margin: "4px 0 10px" }}>
+              সাল {imp.year} · পরীক্ষা {imp.examDate} · {imp.questionCount}টি প্রশ্ন
+            </div>
+            {prog && <ProgressBar pct={prog.pct} stage={prog.stage} />}
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: prog ? 10 : 0 }}>
+              <button className="btn" disabled={previewBusyId === imp.importId}
+                onClick={() => openPreview(imp)}>
+                👁 প্রিভিউ
+              </button>
+              <button className="btn" disabled={busy}
+                style={{ background: C.green, color: "#fff", border: "none" }}
+                onClick={() => decide("approve_import", imp)}>
+                {prog && prog.failed ? "আবার অনুমোদন" : "অনুমোদন"}
+              </button>
+              <button className="btn" disabled={busy}
+                style={{ color: C.red }}
+                onClick={() => decide("reject_import", imp)}>বাতিল</button>
+            </div>
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="btn" disabled={previewBusyId === imp.importId}
-              onClick={() => openPreview(imp)}>
-              👁 প্রিভিউ
-            </button>
-            <button className="btn" disabled={busyId !== null}
-              style={{ background: C.green, color: "#fff", border: "none" }}
-              onClick={() => decide("approve_import", imp)}>অনুমোদন</button>
-            <button className="btn" disabled={busyId !== null}
-              style={{ color: C.red }}
-              onClick={() => decide("reject_import", imp)}>বাতিল</button>
-          </div>
-        </div>
-      ))}
+        );
+      })}
 
       {/* অনুমোদন প্রিভিউ পপআপ — Single Entry-র ড্রাফট প্রিভিউর মতো নিচ থেকে ওঠা শিট */}
       {previewImp && (
@@ -211,7 +416,10 @@ export function ImportApprovalPage({ push, tick }) {
                 <div style={{ fontWeight: 800, fontSize: 13 }}>👁️ অনুমোদন প্রিভিউ</div>
                 <button onClick={() => setPreviewImp(null)} style={{ background: "transparent", border: "none", fontSize: 18, color: C.muted }}>✕</button>
               </div>
-              <div style={{ fontWeight: 700, fontSize: 13 }}>{previewImp.institution} — {previewImp.post}</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "flex-start", flexWrap: "wrap" }}>
+                <div style={{ fontWeight: 700, fontSize: 13, flex: 1 }}>{previewImp.institution} — {previewImp.post}</div>
+                <TypeBadge imp={previewImp} previews={previews} />
+              </div>
               <div style={{ fontSize: 11, color: C.muted, marginTop: 3 }}>
                 সাল {previewImp.year} · পরীক্ষা {previewImp.examDate} · {previewImp.questionCount}টি প্রশ্ন
               </div>
@@ -234,8 +442,8 @@ export function ImportApprovalPage({ push, tick }) {
 
             <div style={{ display: "flex", gap: 8, padding: "12px 16px 16px", borderTop: `1px solid ${C.border}` }}>
               <button onClick={() => setPreviewImp(null)} style={{ flex: 1, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: `1px solid ${C.border}`, background: "transparent", color: C.text, fontWeight: 700, fontSize: 12 }}>বন্ধ করো</button>
-              <button disabled={busyId !== null || previewBusyId === previewImp.importId} onClick={() => decide("reject_import", previewImp)} style={{ flex: 1, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: `1px solid ${C.red}`, background: "transparent", color: C.red, fontWeight: 700, fontSize: 12 }}>বাতিল</button>
-              <button disabled={busyId !== null || previewBusyId === previewImp.importId || !previews[previewImp.importId]} onClick={() => decide("approve_import", previewImp)} style={{ flex: 2, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 12 }}>অনুমোদন</button>
+              <button disabled={previewBusyId === previewImp.importId} onClick={() => decide("reject_import", previewImp)} style={{ flex: 1, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: `1px solid ${C.red}`, background: "transparent", color: C.red, fontWeight: 700, fontSize: 12 }}>বাতিল</button>
+              <button disabled={previewBusyId === previewImp.importId || !previews[previewImp.importId]} onClick={() => decide("approve_import", previewImp)} style={{ flex: 2, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 12 }}>অনুমোদন</button>
             </div>
           </div>
         </div>
