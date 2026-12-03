@@ -223,16 +223,20 @@ export function ImportApprovalPage({ push, tick }) {
   const setProg = (id, pct, stage, failed) =>
     setProgress((p) => ({ ...p, [id]: { pct, stage, failed: !!failed } }));
 
-  /* একক অনুমোদনের ধাপ-ভিত্তিক %: সার্ভার চলমান % জানায় না, তাই ধাপ
-     অনুযায়ী এগোয় (পাঠানো → সার্ভারে লেখা → Publish), শেষে ১০০%। */
+  /* অনুমোদনের % ধাপভিত্তিক, সাথে কত সেকেন্ড গেছে — সার্ভার ধীর হলে
+     "আটকে আছে" মনে না হয়ে অপেক্ষার সময়টা দেখা যায়। Publish এখন
+     অনুমোদনের সাথে বাঁধা নয়: অনুমোদন শিটে লিখেই ফেরে, Publish
+     ব্যাকগ্রাউন্ডে আলাদা চলে (আগে Publish-এর অপেক্ষায় ৯০%-এ আটকাত)। */
   const startStaged = (id) => {
+    const t0 = Date.now();
     setProg(id, 8, "পাঠানো হচ্ছে");
     timers.current[id] = setInterval(() => {
       setProgress((p) => {
         const cur = p[id];
         if (!cur || cur.failed) return p;
-        const pct = Math.min(90, cur.pct + 6);
-        const stage = pct < 35 ? "পাঠানো হচ্ছে" : pct < 70 ? "সার্ভারে লেখা হচ্ছে" : "Publish হচ্ছে";
+        const pct = Math.min(85, cur.pct + 5);
+        const secs = Math.round((Date.now() - t0) / 1000);
+        const stage = (pct < 40 ? "পাঠানো হচ্ছে" : "সার্ভারে লেখা হচ্ছে") + ` (${secs}সে)`;
         return { ...p, [id]: { pct, stage, failed: false } };
       });
     }, 500);
@@ -241,13 +245,18 @@ export function ImportApprovalPage({ push, tick }) {
     if (timers.current[id]) { clearInterval(timers.current[id]); delete timers.current[id]; }
   };
 
-  const postGas = async (body) => {
-    const resp = await fetch(GAS, {
-      method: "POST",
-      headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ secret: gasSecret, ...body }),
-    });
-    return resp.json().catch(() => ({}));
+  const postGas = async (body, timeoutMs = 240000) => {
+    const ctrl = new AbortController();
+    const to = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(GAS, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain" },
+        body: JSON.stringify({ secret: gasSecret, ...body }),
+        signal: ctrl.signal,
+      });
+      return await resp.json().catch(() => ({}));
+    } finally { clearTimeout(to); }
   };
 
   const removeImport = (id) => {
@@ -255,27 +264,110 @@ export function ImportApprovalPage({ push, tick }) {
     setProgress((p) => { const n = { ...p }; delete n[id]; return n; });
   };
 
+  /* Publish ব্যাকগ্রাউন্ডে: অনুমোদন শেষ হলেই একবার চলে, কার্ড আটকায় না */
+  const [publishing, setPublishing] = useState(null); // {startedAt}
+  const needPublish = useRef(false);
+  const runPublish = async () => {
+    if (!needPublish.current) return;
+    needPublish.current = false;
+    const t0 = Date.now();
+    setPublishing({ startedAt: t0 });
+    try {
+      const resp = await fetch(`${GAS}?action=publishNow&secret=${encodeURIComponent(gasSecret)}`);
+      const data = await resp.json().catch(() => ({}));
+      if (data.result === "success" || data.status === "success" || (data.published != null)) {
+        push("success", "✅ Publish হয়ে গেছে", `${Math.round((Date.now() - t0) / 1000)}সেকেন্ডে সম্পন্ন`);
+      } else {
+        push("error", "Publish হয়নি", (data.error || data.message || "") + " · ম্যানেজ করুন থেকে Publish Now দিন");
+      }
+    } catch (e) {
+      push("error", "Publish হয়নি", "ম্যানেজ করুন থেকে Publish Now দিন");
+    }
+    setPublishing(null);
+  };
+
+  /* অনুমোদনের সারি: একসাথে একটাই সার্ভারে যায় (সার্ভারের লক এমনিতেই
+     একে একে চালায়) — বাকিগুলো "সারিতে আছে" দেখায়, ৯০%-এ আটকে নয়। */
+  const queue = useRef([]);
+  const processing = useRef(false);
+
+  const verifyApproved = async (id) => {
+    for (let i = 0; i < 3; i++) {
+      await new Promise((r) => setTimeout(r, 10000));
+      try {
+        const resp = await fetch(`${GAS}?action=getImport&importId=${encodeURIComponent(id)}&secret=${encodeURIComponent(gasSecret)}`);
+        const data = await resp.json().catch(() => ({}));
+        if (data.import && data.import.status === "approved") return true;
+        if (data.import && data.import.status === "pending") continue;
+      } catch (_) {}
+    }
+    return false;
+  };
+
+  const approveOne = async (imp) => {
+    startStaged(imp.importId);
+    try {
+      const data = await postGas({ type: "approve_import", importId: imp.importId, skipPublish: true });
+      stopStaged(imp.importId);
+      if (data.result === "success" || data.error === "already_approved") {
+        needPublish.current = true;
+        setProg(imp.importId, 100, "অনুমোদন হয়ে গেছে");
+        push("success", "✅ অনুমোদন হয়েছে", `${imp.institution} — ${imp.post}`);
+        setTimeout(() => removeImport(imp.importId), 700);
+        return true;
+      }
+      setProg(imp.importId, 0, "ব্যর্থ: " + (data.error || data.message || "অজানা সমস্যা"), true);
+      push("error", "❌ ব্যর্থ হয়েছে", data.error || data.message || "");
+      return false;
+    } catch (e) {
+      stopStaged(imp.importId);
+      /* উত্তর না এলেও সার্ভারে কাজ হয়ে যেতে পারে — অবস্থা যাচাই করে নেওয়া */
+      setProg(imp.importId, 90, "সার্ভারের উত্তর আসেনি — অবস্থা যাচাই হচ্ছে");
+      if (await verifyApproved(imp.importId)) {
+        needPublish.current = true;
+        setProg(imp.importId, 100, "অনুমোদন হয়ে গেছে");
+        push("success", "✅ অনুমোদন হয়েছে", `${imp.institution} — ${imp.post}`);
+        setTimeout(() => removeImport(imp.importId), 700);
+        return true;
+      }
+      setProg(imp.importId, 0, "সার্ভার সাড়া দেয়নি — আবার চেষ্টা করুন", true);
+      push("error", "❌ সার্ভার সাড়া দেয়নি", "কার্ড থেকে আবার অনুমোদন চাপুন");
+      return false;
+    }
+  };
+
+  const processQueue = async () => {
+    if (processing.current) return;
+    processing.current = true;
+    while (queue.current.length) {
+      const imp = queue.current.shift();
+      await approveOne(imp);
+    }
+    processing.current = false;
+    runPublish();
+  };
+
   /* অনুমোদন/বাতিল: পপআপ সঙ্গে সঙ্গে বন্ধ, কাজ ব্যাকগ্রাউন্ডে চলে */
   const decide = async (type, imp) => {
     if (previewImp && previewImp.importId === imp.importId) setPreviewImp(null);
-    if (type === "approve_import") startStaged(imp.importId);
-    else setProg(imp.importId, 40, "বাতিল হচ্ছে");
+    if (type === "approve_import") {
+      setProg(imp.importId, 5, processing.current ? "সারিতে আছে" : "পাঠানো হচ্ছে");
+      queue.current.push(imp);
+      processQueue();
+      return;
+    }
+    setProg(imp.importId, 40, "বাতিল হচ্ছে");
     try {
       const data = await postGas({ type, importId: imp.importId });
-      stopStaged(imp.importId);
       if (data.result === "success") {
-        setProg(imp.importId, 100, type === "approve_import" ? "অনুমোদন হয়ে গেছে" : "বাতিল হয়ে গেছে");
-        push("success", type === "approve_import" ? "✅ অনুমোদন হয়েছে" : "বাতিল হয়েছে",
-          `${imp.institution} — ${imp.post}` + (type === "approve_import"
-            ? (data.published > 0 ? " · Publish হয়ে গেছে" : " · Publish হয়নি, Publish Now দিন")
-            : ""));
+        setProg(imp.importId, 100, "বাতিল হয়ে গেছে");
+        push("success", "বাতিল হয়েছে", `${imp.institution} — ${imp.post}`);
         setTimeout(() => removeImport(imp.importId), 700);
       } else {
         setProg(imp.importId, 0, "ব্যর্থ: " + (data.error || data.message || "অজানা সমস্যা"), true);
         push("error", "❌ ব্যর্থ হয়েছে", data.error || data.message || "");
       }
     } catch (e) {
-      stopStaged(imp.importId);
       setProg(imp.importId, 0, "নেটওয়ার্ক সমস্যা", true);
       push("error", "❌ নেটওয়ার্ক সমস্যা", e.message || String(e));
     }
@@ -295,12 +387,13 @@ export function ImportApprovalPage({ push, tick }) {
       chunk.forEach((x) => setProg(x.importId, 30, "ব্যাচে অনুমোদন হচ্ছে"));
       let handled = false;
       try {
-        const data = await postGas({ type: "approve_imports", importIds: chunk.map((x) => x.importId) });
+        const data = await postGas({ type: "approve_imports", importIds: chunk.map((x) => x.importId), skipPublish: true });
         if (data.result === "success" && Array.isArray(data.results)) {
           handled = true;
           data.results.forEach((r) => {
-            if (r.result === "success") {
+            if (r.result === "success" || r.error === "already_approved") {
               done++;
+              needPublish.current = true;
               setProg(r.importId, 100, "অনুমোদন হয়ে গেছে");
               setTimeout(() => removeImport(r.importId), 700);
             } else {
@@ -312,23 +405,7 @@ export function ImportApprovalPage({ push, tick }) {
       } catch (_) { /* নিচে একে একে চেষ্টা */ }
       if (!handled) {
         for (const x of chunk) {
-          startStaged(x.importId);
-          try {
-            const data = await postGas({ type: "approve_import", importId: x.importId });
-            stopStaged(x.importId);
-            if (data.result === "success") {
-              done++;
-              setProg(x.importId, 100, "অনুমোদন হয়ে গেছে");
-              setTimeout(() => removeImport(x.importId), 700);
-            } else {
-              failed++;
-              setProg(x.importId, 0, "ব্যর্থ: " + (data.error || data.message || "অজানা সমস্যা"), true);
-            }
-          } catch (e) {
-            stopStaged(x.importId);
-            failed++;
-            setProg(x.importId, 0, "নেটওয়ার্ক সমস্যা", true);
-          }
+          if (await approveOne(x)) done++; else failed++;
           setApproveAll({ total: pending.length, done: done + failed, failed });
         }
       }
@@ -338,6 +415,7 @@ export function ImportApprovalPage({ push, tick }) {
       failed ? "সব অনুমোদন শেষ — কিছু ব্যর্থ" : "✅ সব অনুমোদন হয়ে গেছে",
       `${done}টি সফল${failed ? ` · ${failed}টি ব্যর্থ (কার্ডে কারণ দেখুন)` : ""}`);
     setTimeout(() => setApproveAll(null), 1500);
+    runPublish();
     load();
   };
 
@@ -366,6 +444,11 @@ export function ImportApprovalPage({ push, tick }) {
             {approveAll.failed ? ` · ${approveAll.failed}টি ব্যর্থ` : ""}
           </div>
           <ProgressBar pct={approveAll.total ? (approveAll.done / approveAll.total) * 100 : 0} stage="সামগ্রিক অগ্রগতি" />
+        </div>
+      )}
+      {publishing && (
+        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: 12, marginBottom: 10 }}>
+          <div style={{ fontWeight: 700, fontSize: 13 }}>Publish ব্যাকগ্রাউন্ডে চলছে — অনুমোদন হয়ে গেছে, অ্যাপে ছাত্রদের কাছে পৌঁছাচ্ছে…</div>
         </div>
       )}
       {loading && <p style={{ color: C.muted }}>লোড হচ্ছে…</p>}
