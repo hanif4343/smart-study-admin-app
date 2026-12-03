@@ -100,7 +100,7 @@ export function ImportApprovalPage({ push, tick }) {
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [error, setError] = useState("");
-  const [openId, setOpenId] = useState(null);
+  const [previewImp, setPreviewImp] = useState(null);
   const [previews, setPreviews] = useState({});
   const [previewBusyId, setPreviewBusyId] = useState(null);
   const [previewError, setPreviewError] = useState({});
@@ -122,9 +122,8 @@ export function ImportApprovalPage({ push, tick }) {
 
   useEffect(() => { load(); }, [load, tick]);
 
-  const togglePreview = async (imp) => {
-    if (openId === imp.importId) { setOpenId(null); return; }
-    setOpenId(imp.importId);
+  const openPreview = async (imp) => {
+    setPreviewImp(imp);
     if (previews[imp.importId]) return;
     setPreviewBusyId(imp.importId);
     setPreviewError((p) => ({ ...p, [imp.importId]: "" }));
@@ -156,7 +155,7 @@ export function ImportApprovalPage({ push, tick }) {
           `${imp.institution} — ${imp.post}` + (type === "approve_import"
             ? (data.published > 0 ? " · Publish হয়ে গেছে" : " · Publish হয়নি, Publish Now দিন")
             : ""));
-        if (openId === imp.importId) setOpenId(null);
+        if (previewImp && previewImp.importId === imp.importId) setPreviewImp(null);
         load();
       } else {
         push("error", "❌ ব্যর্থ হয়েছে", data.error || data.message || "");
@@ -190,8 +189,8 @@ export function ImportApprovalPage({ push, tick }) {
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             <button className="btn" disabled={previewBusyId === imp.importId}
-              onClick={() => togglePreview(imp)}>
-              {openId === imp.importId ? "প্রিভিউ বন্ধ করুন" : "👁 প্রিভিউ"}
+              onClick={() => openPreview(imp)}>
+              👁 প্রিভিউ
             </button>
             <button className="btn" disabled={busyId !== null}
               style={{ background: C.green, color: "#fff", border: "none" }}
@@ -200,17 +199,47 @@ export function ImportApprovalPage({ push, tick }) {
               style={{ color: C.red }}
               onClick={() => decide("reject_import", imp)}>বাতিল</button>
           </div>
-          {openId === imp.importId && (
-            previewBusyId === imp.importId
-              ? <p style={{ color: C.muted, marginTop: 10 }}>প্রিভিউ লোড হচ্ছে…</p>
-              : previewError[imp.importId]
-                ? <p style={{ color: C.red, marginTop: 10 }}>{previewError[imp.importId]}</p>
-                : previews[imp.importId]
-                  ? <Preview rows={previews[imp.importId]} />
-                  : null
-          )}
         </div>
       ))}
+
+      {/* অনুমোদন প্রিভিউ পপআপ — Single Entry-র ড্রাফট প্রিভিউর মতো নিচ থেকে ওঠা শিট */}
+      {previewImp && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 150, background: "#0008", display: "flex", alignItems: "flex-end" }} onClick={() => setPreviewImp(null)}>
+          <div style={{ background: C.card, width: "100%", maxHeight: "88vh", display: "flex", flexDirection: "column", borderRadius: "14px 14px 0 0" }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: "16px 16px 0" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <div style={{ fontWeight: 800, fontSize: 13 }}>👁️ অনুমোদন প্রিভিউ</div>
+                <button onClick={() => setPreviewImp(null)} style={{ background: "transparent", border: "none", fontSize: 18, color: C.muted }}>✕</button>
+              </div>
+              <div style={{ fontWeight: 700, fontSize: 13 }}>{previewImp.institution} — {previewImp.post}</div>
+              <div style={{ fontSize: 11, color: C.muted, marginTop: 3 }}>
+                সাল {previewImp.year} · পরীক্ষা {previewImp.examDate} · {previewImp.questionCount}টি প্রশ্ন
+              </div>
+            </div>
+
+            <div style={{ overflowY: "auto", padding: "0 16px" }}>
+              {previewBusyId === previewImp.importId
+                ? <p style={{ color: C.muted, marginTop: 12 }}>প্রিভিউ লোড হচ্ছে…</p>
+                : previewError[previewImp.importId]
+                  ? (
+                    <div style={{ marginTop: 12 }}>
+                      <p style={{ color: C.red }}>{previewError[previewImp.importId]}</p>
+                      <button className="btn" onClick={() => openPreview(previewImp)}>আবার চেষ্টা করুন</button>
+                    </div>
+                  )
+                  : previews[previewImp.importId]
+                    ? <Preview rows={previews[previewImp.importId]} />
+                    : <p style={{ color: C.muted, marginTop: 12 }}>প্রিভিউ লোড হচ্ছে…</p>}
+            </div>
+
+            <div style={{ display: "flex", gap: 8, padding: "12px 16px 16px", borderTop: `1px solid ${C.border}` }}>
+              <button onClick={() => setPreviewImp(null)} style={{ flex: 1, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: `1px solid ${C.border}`, background: "transparent", color: C.text, fontWeight: 700, fontSize: 12 }}>বন্ধ করো</button>
+              <button disabled={busyId !== null || previewBusyId === previewImp.importId} onClick={() => decide("reject_import", previewImp)} style={{ flex: 1, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: `1px solid ${C.red}`, background: "transparent", color: C.red, fontWeight: 700, fontSize: 12 }}>বাতিল</button>
+              <button disabled={busyId !== null || previewBusyId === previewImp.importId || !previews[previewImp.importId]} onClick={() => decide("approve_import", previewImp)} style={{ flex: 2, justifyContent: "center", padding: "10px 0", borderRadius: 9, border: "none", background: C.green, color: "#fff", fontWeight: 800, fontSize: 12 }}>অনুমোদন</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
