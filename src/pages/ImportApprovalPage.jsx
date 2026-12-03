@@ -43,7 +43,9 @@ export function ImportApprovalPage({ push, tick }) {
       const data = await resp.json().catch(() => ({}));
       if (data.result === "success") {
         push("success", type === "approve_import" ? "✅ অনুমোদন হয়েছে" : "বাতিল হয়েছে",
-          `${imp.institution} — ${imp.post}`);
+          `${imp.institution} — ${imp.post}` + (type === "approve_import"
+            ? (data.published > 0 ? " · Publish হয়ে গেছে" : " · Publish হয়নি, Publish Now দিন")
+            : ""));
         load();
       } else {
         push("error", "❌ ব্যর্থ হয়েছে", data.error || data.message || "");
