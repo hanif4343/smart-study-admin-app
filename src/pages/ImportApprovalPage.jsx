@@ -305,35 +305,46 @@ export function ImportApprovalPage({ push, tick }) {
   };
 
   const approveOne = async (imp) => {
-    startStaged(imp.importId);
-    try {
-      const data = await postGas({ type: "approve_import", importId: imp.importId, skipPublish: true });
-      stopStaged(imp.importId);
-      if (data.result === "success" || data.error === "already_approved") {
-        needPublish.current = true;
-        setProg(imp.importId, 100, "অনুমোদন হয়ে গেছে");
-        push("success", "✅ অনুমোদন হয়েছে", `${imp.institution} — ${imp.post}`);
-        setTimeout(() => removeImport(imp.importId), 700);
-        return true;
+    const succeed = () => {
+      needPublish.current = true;
+      setProg(imp.importId, 100, "অনুমোদন হয়ে গেছে");
+      push("success", "✅ অনুমোদন হয়েছে", `${imp.institution} — ${imp.post}`);
+      setTimeout(() => removeImport(imp.importId), 700);
+      return true;
+    };
+    /* সার্ভার ব্যস্ত থাকলে (লক/টাইমআউট) একবার অপেক্ষা করে আবার চেষ্টা;
+       উত্তর না এলেও সার্ভারে কাজ হয়ে যেতে পারে — অবস্থা যাচাই করে নেওয়া */
+    for (let attempt = 0; attempt < 2; attempt++) {
+      startStaged(imp.importId);
+      try {
+        const data = await postGas({ type: "approve_import", importId: imp.importId, skipPublish: true });
+        stopStaged(imp.importId);
+        if (data.result === "success" || data.error === "already_approved") return succeed();
+        setProg(imp.importId, 90, "সার্ভার ব্যস্ত — অবস্থা যাচাই হচ্ছে");
+        if (await verifyApproved(imp.importId)) return succeed();
+        if (attempt === 0) {
+          setProg(imp.importId, 20, "সার্ভার ব্যস্ত — আবার চেষ্টা হচ্ছে");
+          await new Promise((r) => setTimeout(r, 20000));
+          continue;
+        }
+        setProg(imp.importId, 0, "ব্যর্থ: " + (data.error || data.message || "সার্ভার ব্যস্ত"), true);
+        push("error", "❌ ব্যর্থ হয়েছে", data.error || data.message || "সার্ভার ব্যস্ত — কিছুক্ষণ পর আবার চেষ্টা করুন");
+        return false;
+      } catch (e) {
+        stopStaged(imp.importId);
+        setProg(imp.importId, 90, "সার্ভারের উত্তর আসেনি — অবস্থা যাচাই হচ্ছে");
+        if (await verifyApproved(imp.importId)) return succeed();
+        if (attempt === 0) {
+          setProg(imp.importId, 20, "সার্ভার ব্যস্ত — আবার চেষ্টা হচ্ছে");
+          await new Promise((r) => setTimeout(r, 20000));
+          continue;
+        }
+        setProg(imp.importId, 0, "সার্ভার সাড়া দেয়নি — আবার চেষ্টা করুন", true);
+        push("error", "❌ সার্ভার সাড়া দেয়নি", "কার্ড থেকে আবার অনুমোদন চাপুন");
+        return false;
       }
-      setProg(imp.importId, 0, "ব্যর্থ: " + (data.error || data.message || "অজানা সমস্যা"), true);
-      push("error", "❌ ব্যর্থ হয়েছে", data.error || data.message || "");
-      return false;
-    } catch (e) {
-      stopStaged(imp.importId);
-      /* উত্তর না এলেও সার্ভারে কাজ হয়ে যেতে পারে — অবস্থা যাচাই করে নেওয়া */
-      setProg(imp.importId, 90, "সার্ভারের উত্তর আসেনি — অবস্থা যাচাই হচ্ছে");
-      if (await verifyApproved(imp.importId)) {
-        needPublish.current = true;
-        setProg(imp.importId, 100, "অনুমোদন হয়ে গেছে");
-        push("success", "✅ অনুমোদন হয়েছে", `${imp.institution} — ${imp.post}`);
-        setTimeout(() => removeImport(imp.importId), 700);
-        return true;
-      }
-      setProg(imp.importId, 0, "সার্ভার সাড়া দেয়নি — আবার চেষ্টা করুন", true);
-      push("error", "❌ সার্ভার সাড়া দেয়নি", "কার্ড থেকে আবার অনুমোদন চাপুন");
-      return false;
     }
+    return false;
   };
 
   const processQueue = async () => {
@@ -390,6 +401,7 @@ export function ImportApprovalPage({ push, tick }) {
         const data = await postGas({ type: "approve_imports", importIds: chunk.map((x) => x.importId), skipPublish: true });
         if (data.result === "success" && Array.isArray(data.results)) {
           handled = true;
+          const retry = [];
           data.results.forEach((r) => {
             if (r.result === "success" || r.error === "already_approved") {
               done++;
@@ -397,10 +409,14 @@ export function ImportApprovalPage({ push, tick }) {
               setProg(r.importId, 100, "অনুমোদন হয়ে গেছে");
               setTimeout(() => removeImport(r.importId), 700);
             } else {
-              failed++;
-              setProg(r.importId, 0, "ব্যর্থ: " + (r.error || "অজানা সমস্যা"), true);
+              retry.push(byId[r.importId]);
             }
           });
+          /* ব্যাচে ব্যর্থগুলো একে একে আবার চেষ্টা (সার্ভার ব্যস্ত থাকলে এতে সেরে ওঠে) */
+          for (const x of retry) {
+            if (x && await approveOne(x)) done++; else failed++;
+            setApproveAll({ total: pending.length, done: done + failed, failed });
+          }
         }
       } catch (_) { /* নিচে একে একে চেষ্টা */ }
       if (!handled) {
