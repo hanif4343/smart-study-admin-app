@@ -10,6 +10,7 @@ const NAV=[
       {id:"reports",    icon:"🚨", label:"Reports"},
       {id:"techniques", icon:"🧠", label:"Techniques"},
       {id:"review",     icon:"🔎", label:"Review"},
+      {id:"imports",    icon:"📥", label:"Imports"},
     ]
   },
   {id:"uploader",   icon:"✍️", label:"তৈরি করুন", landingId:"uploaderhub",

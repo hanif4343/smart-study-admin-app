@@ -36,6 +36,7 @@ import { NotifyPage } from "./pages/NotifyPage.jsx";
 import { ReportsPage } from "./pages/ReportsPage.jsx";
 import { TechniquesPage } from "./pages/TechniquesPage.jsx";
 import { ReviewTab } from "./pages/content/ReviewTab.jsx";
+import { ImportApprovalPage } from "./pages/ImportApprovalPage.jsx";
 import { BulkUploaderPage } from "./pages/BulkUploaderPage.jsx";
 import { JobLauncherTab } from "./pages/content/JobLauncherTab.jsx";
 import { QBankConverterTab } from "./pages/content/QBankConverterTab.jsx";
@@ -505,7 +506,7 @@ export default function App(){
           Review ট্যাব — QBank-এর Subject/Topic/Exam-Appearance ফাঁকা প্রশ্নগুলো এখানেই স্ক্যান করে
           দেখায়, নিজস্ব কোনো badge count নেই (QBank+reference বাড়তি ফেচ এড়াতে top-level এ যোগ করা
           হয়নি) — ট্যাবের ভিতরের কাউন্টার-চিপেই সংখ্যা দেখা যাবে। */}
-      <div style={{display:(page==="reports"||page==="techniques"||page==="review")?"block":"none"}}>
+      <div style={{display:(page==="reports"||page==="techniques"||page==="review"||page==="imports")?"block":"none"}}>
         <div style={{position:"sticky",top:0,zIndex:40,background:C.bg,padding:"16px 16px 12px"}}>
           <div className="atabs">
             <button className={`atab${page==="reports"?" on":""}`} onClick={()=>goPage("reports")}>🚨 Reports{reportBadge>0?` (${reportBadge})`:""}</button>
@@ -516,6 +517,7 @@ export default function App(){
         <div style={{display:page==="reports"   ?"block":"none"}}><ReportsPage   push={push} tick={tick} deepLinkKey={reportDeepLinkKey} onDeepLinkHandled={()=>setReportDeepLinkKey(null)}/></div>
         <div style={{display:page==="techniques"?"block":"none"}}><TechniquesPage push={push} tick={tick}/></div>
         <div style={{display:page==="review"    ?"block":"none"}}><ReviewTab     push={push} tick={tick}/></div>
+        <div style={{display:page==="imports"   ?"block":"none"}}><ImportApprovalPage push={push} tick={tick}/></div>
       </div>
 
       {/* Uploader hub — লঞ্চার গ্রিড (Phase ৪): ৪টা কালার-কোডেড সেকশন, প্রতিটা টুল একটা টাইল।
