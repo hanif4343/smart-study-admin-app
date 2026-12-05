@@ -964,6 +964,11 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
     try{ return markStalePendingFailed(LS_DRAFT_PAPER_LIST,isJobActive); }catch{ return []; }
   });
   const[showDraftList,setShowDraftList]=useState(false);
+  // 📌 শেষে যোগ করা প্রশ্ন — সাবমিট সফল হলে শেষ প্রশ্নপত্রের কপি এখানে থেকে যায় (শুধু মনে রাখার জন্য,
+  // আবার সাবমিট হয় না)। শুধু QBank Written Single Entry (PaperComposer)-এই দেখায়।
+  const LS_LAST_ADDED="smartadmin_last_added_paper_v1";
+  const[lastAdded,setLastAdded]=useState(()=>{ try{ const r=localStorage.getItem(LS_LAST_ADDED); return r?JSON.parse(r):null; }catch{ return null; } });
+  const[showLastAdded,setShowLastAdded]=useState(false);
   // 🔴 ব্যর্থ সাবমিটের খসড়ার id — একই প্রশ্নপত্র আবার ব্যর্থ হলে নতুন কপি না বানিয়ে এটাই আপডেট হয়, সফল হলে এটা মুছে যায়
   const failedDraftIdRef=useRef(null);
   const failedDraftCount=draftList.filter(d=>d&&d.failed).length;
@@ -1574,6 +1579,7 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
       // ✅ সফলতার সাধারণ পরিণতি (আপলোড-চলছে কপি সরানো, নামসহ খসড়া থেকে সাবমিট-হওয়া কার্ড সরানো, জব শেষ)
       const succeedJob=(msg)=>{
         setDraftList(removeDraftById(LS_DRAFT_PAPER_LIST,jobDraftId));
+        try{ const snap={paper:jobSnap.paper,postSel:jobSnap.postSel,instSel:jobSnap.instSel,examYear:jobSnap.examYear,at:Date.now(),count:allRows.length}; localStorage.setItem(LS_LAST_ADDED,JSON.stringify(snap)); setLastAdded(snap); }catch{}
         const pr=pruneNamedDrafts(jobSnap.paper,{postSel,instSel,examYear});
         if(pr.cards>0) push("info",`🧹 খসড়া থেকে ${toBn(pr.cards)}টা সাবমিট-হওয়া কার্ড সরানো হয়েছে`,pr.drafts>0?`${toBn(pr.drafts)}টা খসড়া সম্পূর্ণ ফাঁকা হয়ে বাদ গেছে`:"একই পদ/প্রতিষ্ঠান/সালের খসড়া থেকে");
         finishJob(jobId,{ok:true,message:msg});
@@ -1674,6 +1680,20 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
   const[moreOpen,setMoreOpen]=useState(()=>new Set());     // GK: "More subject ›" খোলা কার্ডগুলো
   const toggleMore=id=>setMoreOpen(s=>{const n=new Set(s);if(n.has(id))n.delete(id);else n.add(id);return n;});
   const togglePicker=id=>setPickerOpen(s=>{const n=new Set(s);if(n.has(id))n.delete(id);else n.add(id);return n;});
+  // 🆕 "+ নতুন প্রশ্ন/গ্রুপ যোগ করো" চাপলে সরাসরি কোনো টেমপ্লেট খুলবে না — আগে Expand-এর
+  // একই টেমপ্লেট-লিস্ট আসবে, সেখান থেকে বাছলেই সেই টেমপ্লেটে নতুন কার্ড খুলবে।
+  const[newTplPickerOpen,setNewTplPickerOpen]=useState(false);
+  const addCardWithTemplate=tpl=>{
+    const card=newGroupCard(tpl);
+    if(tpl.userDefined){   // ✍️ নিজের সেভ করা ফরম্যাট → সেভ-করা Topic + Subject-ও বসে
+      const ts=tpl.topicSel;
+      if(ts&&String(ts.name||"").trim()){ card.topicSel={id:ts.id||"",name:ts.name}; card.topicAuto=false; }
+      if(tpl.subjectChoice) card.subjectChoice=tpl.subjectChoice;
+      card.topicAutoTried=true;
+    }
+    setCards(activeTab,cards=>[...cards,card]);
+    setNewTplPickerOpen(false);
+  };
 
   // হেডিং থেকে Topic অটো-সিলেক্ট — শুধু বাংলা ও ইংরেজি ট্যাবে (গণিত/GK-তে নেই)।
   // ১) paperTemplates.js-এর হেডিং→Topic নিয়ম (যেমন "লিঙ্গ পরিবর্তন করুন" → লিঙ্গ পরিবর্তন) — ডাটাবেজে যে Topic আসলে আছে সেটাই;
@@ -2401,7 +2421,7 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
       {/* ── সাবজেক্ট ট্যাব ── */}
       <div ref={tabsRowRef} style={{display:"flex",gap:6,marginBottom:12,scrollMarginTop:topOff+6}}>
         {PAPER_TABS.map(t=>(
-          <button key={t.key} onClick={()=>setActiveTab(t.key)}
+          <button key={t.key} onClick={()=>{setActiveTab(t.key);setNewTplPickerOpen(false);}}
             style={{flex:1,padding:"9px 4px",borderRadius:9,border:`1.5px solid ${activeTab===t.key?PC.ink:PC.border}`,
               background:activeTab===t.key?PC.ink:PC.card,color:activeTab===t.key?"#fff":PC.muted,
               fontSize:12,fontWeight:700,cursor:"pointer",position:"relative"}}>
@@ -2449,11 +2469,62 @@ function PaperComposer({gasSecret,refData,setRefData,refDataError,refDataLoading
         {(paper[activeTab]||[]).map((card,ci)=>tabDef.grouped?renderGroupCard(card,ci):renderFlatCard(card,ci))}
       </div>
 
-      <button onClick={()=>addCard(activeTab)}
-        style={{width:"100%",marginBottom:16,background:"transparent",border:`1.5px dashed ${PC.ink}`,borderRadius:10,
+      <button type="button" onClick={()=>tabDef.grouped?setNewTplPickerOpen(v=>!v):addCard(activeTab)}
+        style={{width:"100%",marginBottom:tabDef.grouped&&newTplPickerOpen?8:16,background:"transparent",border:`1.5px dashed ${PC.ink}`,borderRadius:10,
           color:PC.ink,fontSize:12.5,fontWeight:800,padding:10,cursor:"pointer"}}>
-        + নতুন {tabDef.grouped?"প্রশ্ন/গ্রুপ":"প্রশ্ন"} যোগ করো
+        + নতুন {tabDef.grouped?"প্রশ্ন/গ্রুপ":"প্রশ্ন"} যোগ করো{tabDef.grouped?(newTplPickerOpen?" ▴":" ▾"):""}
       </button>
+      {tabDef.grouped&&newTplPickerOpen&&(
+        <div className="ps-pk" style={{margin:"0 0 16px 0"}}>
+          {tplListFor(activeTab).map((t,i)=>(
+            <button type="button" key={t.key} onClick={()=>addCardWithTemplate(t)}>{psNo(i+1)} {t.title}</button>
+          ))}
+          {(userTpls[activeTab]||[]).map((t,i)=>(
+            <button type="button" key={t.key} onClick={()=>addCardWithTemplate(t)}>
+              {psNo(tplListFor(activeTab).length+i+1)} {t.title}
+              <span style={{fontSize:10,color:"#555",marginLeft:5}}>⭐ নিজের{t.topicSel?` · ${t.topicSel.name}`:""}</span>
+            </button>
+          ))}
+          <button type="button" onClick={()=>addCardWithTemplate(CUSTOM_TPL)}>{CUSTOM_TPL.title}</button>
+        </div>
+      )}
+
+      {lastAdded&&lastAdded.paper&&(
+        <div style={{border:`1px solid ${PC.border}`,borderRadius:10,background:"#fff",marginBottom:16,overflow:"hidden"}}>
+          <button type="button" onClick={()=>setShowLastAdded(v=>!v)} style={{width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,padding:"10px 12px",background:"transparent",border:"none",cursor:"pointer",textAlign:"left"}}>
+            <span style={{fontSize:12,fontWeight:800,color:PC.ink}}>📌 শেষে যোগ করা প্রশ্ন — {draftHeadline(lastAdded)} · {toBn(lastAdded.count||0)}টা</span>
+            <span style={{fontSize:11,fontWeight:700,color:PC.muted}}>{showLastAdded?"▲ বন্ধ":"▼ দেখো"}</span>
+          </button>
+          {showLastAdded&&(
+            <div style={{maxHeight:280,overflowY:"auto",padding:"0 12px 12px"}}>
+              <div style={{fontSize:10,color:PC.muted,marginBottom:8}}>{fmtDraftTime(lastAdded.at)} · শুধু মনে রাখার জন্য — এগুলো আবার সাবমিট হবে না</div>
+              {PAPER_TABS.map(t=>{
+                const cards=(lastAdded.paper[t.key]||[]).filter(c=>t.grouped?(c.items||[]).some(it=>(it.question||"").trim()):(c.question||"").trim());
+                if(!cards.length)return null;
+                return (
+                  <div key={t.key} style={{marginBottom:10}}>
+                    <div style={{fontSize:11,fontWeight:800,color:PC.ink,marginBottom:4}}>{t.label}</div>
+                    {cards.map((c,ci)=>(
+                      <div key={c.id||ci} style={{fontSize:11.5,color:PC.ink,marginBottom:6,lineHeight:1.5}}>
+                        {t.grouped?(
+                          <>
+                            <div style={{fontWeight:700}}>{cardHeadingText(c,t.key).trim()||"(হেডিং নেই)"}</div>
+                            {(c.items||[]).filter(it=>(it.question||"").trim()).map((it,ii)=>(
+                              <div key={it.id||ii} style={{marginLeft:10,color:PC.muted}}>{String(it.question).replace(/<br\s*\/?>/gi," ").replace(/<[^>]*>/g,"").trim()}</div>
+                            ))}
+                          </>
+                        ):(
+                          <div>{String(c.question).replace(/<br\s*\/?>/gi," ").replace(/<[^>]*>/g,"").trim()}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       <div style={{position:"sticky",bottom:8,background:PC.bg,paddingTop:8}}>
         {/* 🆕 Save as Draft — একাধিক নামসহ খসড়া, Post+Institution+সাল দিয়ে
